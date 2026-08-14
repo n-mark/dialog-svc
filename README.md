@@ -10,20 +10,64 @@
 
 ## Содержание
 
-- [Контракт API](#контракт-api)
-- [Контракт с вышестоящим шлюзом (заголовки)](#контракт-с-вышестоящим-шлюзом-заголовки)
-- [Архитектура и работа с Citus](#архитектура-и-работа-с-citus)
-- [Конфигурация](#конфигурация)
-- [Запуск локально](#запуск-локально)
-- [Docker-образ (multi-arch)](#docker-образ-multi-arch)
-- [Логирование и трассировка](#логирование-и-трассировка)
-- [Структура репозитория](#структура-репозитория)
+- [dialog-svc](#dialog-svc)
+  - [Содержание](#содержание)
+  - [Контракт API](#контракт-api)
+    - [`GET /ws`](#get-ws)
+    - [`POST /dialog/{user_id}/send`](#post-dialoguser_idsend)
+    - [`GET /dialog/{user_id}/list`](#get-dialoguser_idlist)
+    - [Коды ошибок](#коды-ошибок)
+  - [WebSocket: архитектура и масштабирование](#websocket-архитектура-и-масштабирование)
+    - [Принципы](#принципы)
+    - [Локальный режим](#локальный-режим)
+  - [Контракт с вышестоящим шлюзом (заголовки)](#контракт-с-вышестоящим-шлюзом-заголовки)
+  - [Архитектура и работа с Citus](#архитектура-и-работа-с-citus)
+  - [Конфигурация](#конфигурация)
+  - [Запуск локально](#запуск-локально)
+  - [Docker-образ (multi-arch)](#docker-образ-multi-arch)
+  - [Метрики](#метрики)
+  - [Логирование и трассировка](#логирование-и-трассировка)
+  - [Структура репозитория](#структура-репозитория)
+  - [Соответствие требованиям ДЗ](#соответствие-требованиям-дз)
 
 ---
 
 ## Контракт API
 
-Сервис принимает HTTP+JSON. Все эндпоинты без префикса версии — версионирование живёт **снаружи**, на уровне API-Gateway (Traefik): он принимает `/v2/dialog/...` и через middleware `stripprefix` отрезает `/v2`.
+Сервис принимает HTTP+JSON и WebSocket. Все HTTP-эндпоинты без префикса версии — версионирование живёт **снаружи**, на уровне API-Gateway (Traefik): он принимает `/v2/dialog/...` и через middleware `stripprefix` отрезает `/v2`.
+
+### `GET /ws`
+
+Подключиться к общему WebSocket-каналу текущего пользователя. Требует заголовок `X-User-ID` (проставляется шлюзом). Через канал приходят входящие сообщения и другие live-события.
+
+После установления соединения клиент получает события в формате:
+
+```json
+{
+  "type": "message.new",
+  "event_id": "...",
+  "timestamp": "2025-06-21T08:30:00Z",
+  "payload": {
+    "message": {
+      "id": "...",
+      "from_user_id": "...",
+      "to_user_id": "...",
+      "text": "Привет!",
+      "created_at": "2025-06-21T08:30:00Z"
+    }
+  }
+}
+```
+
+Поддерживаемые типы событий:
+
+| Тип | Описание | Гарантии |
+|---|---|---|
+| `message.new` | Новое входящее сообщение | Durable: если событие не дошло, сообщение можно забрать через `GET /dialog/{user_id}/list` |
+| `message.ack` | Подтверждение создания сообщения | Durable |
+| `typing` | Собеседник печатает | Ephemeral: может потеряться |
+| `presence` | Изменение онлайн-статуса | Ephemeral |
+| `error` | Ошибка от сервера | — |
 
 ### `POST /dialog/{user_id}/send`
 
@@ -83,8 +127,60 @@ Response `200 OK`:
 | `400` | Невалидный JSON, невалидный `user_id` в пути |
 | `401` | Отсутствует/невалидный `X-User-ID` |
 | `404` | Неизвестный путь / action не `send` и не `list` |
-| `405` | Неверный метод (например, GET на `/send`) |
+| `405` | Неверный метод (например, GET на `/send` или не GET на `/ws`) |
 | `500` | Ошибка БД |
+
+---
+
+## WebSocket: архитектура и масштабирование
+
+```text
+                                  ┌──────────────┐
+                                  │    Client    │
+                                  └──────┬───────┘
+                                         │
+                                 REST / WebSocket
+                                         │
+                                         ▼
+                                  ┌─────────────┐
+                                  │   Traefik   │
+                                  └──────┬──────┘
+                                         │
+                           ┌─────────────────┴─────────────────┐
+                           │                                   │
+                           ▼                                   ▼
+                    Dialog Service #1                    Dialog Service #2
+                           │                                   │
+                      ┌────┴────┐                         ┌────┴────┐
+                      │         │                         │         │
+                     WS       REST                       WS       REST
+                      │         │                         │         │
+                      └────┬────┘                         └────┬────┘
+                           │                                   │
+                           └──────────────┬────────────────────┘
+                                          │
+                                          ▼
+                                       Redis
+                              ┌─────────────────────┐
+                              │ Pub/Sub + Presence  │
+                              └─────────────────────┘
+                                          │
+                                          ▼
+                                    PostgreSQL / Citus
+                                    source of truth
+```
+
+### Принципы
+
+- **Postgres/Citus — источник истины.** Все сообщения сохраняются в шардированной таблице `messages` перед любой live-доставкой.
+- **Redis Pub/Sub — только live-слой.** Используется at-most-once доставка событий между репликами. Если Redis недоступен или клиент offline, сообщение не теряется — его можно получить через `GET /dialog/{user_id}/list`.
+- **Presence.** Каждая реплика пишет в Redis `presence:{userID} = {instanceID}` с TTL 60 секунд и обновляет его каждые 20 секунд. При отправке сообщения сервис смотрит presence и либо доставляет локально, либо публикует в канал `ws:instance:{instanceID}` нужной реплики.
+- **Backpressure.** У каждого клиента bounded send-канал (256 сообщений). Медленный клиент не может исчерпать память сервиса.
+- **Heartbeat.** Ping/pong каждые 54 секунды освобождает ресурсы при молчаливом разрыве.
+
+### Локальный режим
+
+Если переменная `REDIS_ADDR` не задана, сервис использует in-memory `LocalBroadcaster`. Это удобно для локальной разработки, но не работает при горизонтальном масштабировании.
 
 ---
 
@@ -160,6 +256,9 @@ CREATE TABLE IF NOT EXISTS messages (
 | `CITUS_DB` | `social_dialogs` | Имя БД |
 | `CITUS_USER` | `citus_user` | Пользователь |
 | `CITUS_PASSWORD` | `citus_pass` | Пароль |
+| `REDIS_ADDR` | — | Адрес Redis (`host:port`). Если пусто — локальный режим |
+| `REDIS_PASSWORD` | — | Пароль Redis |
+| `INSTANCE_ID` | — | Идентификатор реплики для Pub/Sub. Если пусто — генерируется UUID |
 
 DSN собирается в `Config.CitusDSN()` как `postgres://user:pass@host:port/db?sslmode=disable`.
 
@@ -167,7 +266,7 @@ DSN собирается в `Config.CitusDSN()` как `postgres://user:pass@hos
 
 ## Запуск локально
 
-В `docker-compose.yml` этого репозитория поднимается **самодостаточная** среда для разработки: один обычный Postgres (без Citus — для скорости старта) с уже накатанной схемой, сам сервис, Prometheus и Grafana.
+В `docker-compose.yml` этого репозитория поднимается **самодостаточная** среда для разработки: Postgres, Redis, две реплики dialog-svc, Prometheus и Grafana. Две реплики нужны, чтобы вживую проверить cross-instance WebSocket delivery через Redis Pub/Sub.
 
 ```bash
 docker compose up -d --build
@@ -176,18 +275,31 @@ docker compose up -d --build
 После старта:
 
 ```bash
+# REST: отправить сообщение
 curl -s -X POST http://localhost:8080/dialog/$(uuidgen)/send \
   -H 'Content-Type: application/json' \
   -H "X-User-ID: $(uuidgen)" \
   -H 'X-Request-ID: local-test-1' \
   -d '{"text":"hello"}'
+
+# WebSocket: подключиться как получатель (требуется websocat)
+websocat ws://localhost:8081/ws -H "X-User-ID: $(uuidgen)"
+```
+
+Интеграционный тест cross-instance доставки:
+
+```bash
+python3 test/ws_test.py
+# или с нестандартными портами
+BASE_URL_1=ws://localhost:8084 BASE_URL_2=ws://localhost:8085 HTTP_URL_1=http://localhost:8084 python3 test/ws_test.py
 ```
 
 Дашборды/метрики:
 
 | URL | Что |
 |---|---|
-| `http://localhost:8080` | сам сервис |
+| `http://localhost:8080` | dialog-svc реплика #1 |
+| `http://localhost:8081` | dialog-svc реплика #2 |
 | `http://localhost:9090` | Prometheus |
 | `http://localhost:3000` | Grafana |
 
@@ -228,6 +340,25 @@ dialog_svc:
 
 ---
 
+## Метрики
+
+Добавлены метрики для WebSocket и Redis:
+
+| Метрика | Тип | Описание |
+|---|---|---|
+| `websocket_connections_active` | gauge | Активные WebSocket-соединения |
+| `websocket_connections_total` | counter | Всего установленных соединений |
+| `websocket_messages_received_total` | counter | Сообщений от клиентов |
+| `websocket_messages_sent_total` | counter | Сообщений клиентам |
+| `websocket_send_errors_total` | counter | Ошибок отправки |
+| `websocket_events_dropped_total` | counter | Событий, дропнутых из-за перегрузки Hub |
+| `redis_publish_total` | counter | Публикаций в Redis Pub/Sub |
+| `redis_publish_errors_total` | counter | Ошибок публикаций |
+| `redis_subscriber_messages_total` | counter | Сообщений, полученных из Redis |
+| `message_delivery_latency_seconds` | histogram | Задержка доставки сообщения (persist → WS push) |
+
+---
+
 ## Логирование и трассировка
 
 - Логи структурированные, формат **JSON** (`log/slog` + `slog.NewJSONHandler`). Уровень переключается переменной `LOG_LEVEL`.
@@ -247,26 +378,36 @@ docker compose logs app dialog_svc | grep trace-42
 ```
 .
 ├── Dockerfile                  # multi-stage сборка, итоговый образ ~ alpine
-├── docker-compose.yml          # локальная среда разработки (Postgres + сервис)
-├── main.go                     # entrypoint, init pgxpool к Citus, запуск HTTP
+├── docker-compose.yml          # локальная среда разработки (Postgres + Redis + 2 реплики)
+├── main.go                     # entrypoint, init pgxpool к Citus, запуск HTTP/WS
 ├── prometheus.yml              # scrape-конфиг для локального Prometheus
 ├── db/
 │   └── init/init.sql           # схема messages (используется в локальном compose)
+├── test/
+│   └── ws_test.py              # интеграционный тест WebSocket-доставки
 └── internal/
-    ├── config/                 # Config + CitusDSN()
+    ├── config/                 # Config + CitusDSN() + Redis-конфиг
     ├── handlers/
-    │   ├── server.go           # роутинг /dialog/
+    │   ├── server.go           # роутинг /dialog/, /ws, /metrics
     │   ├── dialog.go           # send / list, разбор X-User-ID и X-Request-ID
     │   └── response.go         # writeJSON helper
     ├── services/
-    │   └── dialog_service.go   # бизнес-логика (валидация, сборка ответа)
+    │   └── dialog_service.go   # бизнес-логика + WebSocket push после persist
     ├── store/
     │   ├── db.go               # интерфейс DB (pgxpool-совместимый)
     │   ├── dialog_store.go     # insert/select + канонический conversation_id
     │   └── errors.go
     ├── models/
     │   └── dialog.go           # Message, SendMessageDTO, GetMessageDTO
-    └── metrics/                # Prometheus middleware
+    ├── metrics/                # Prometheus middleware + WS/Redis метрики
+    └── websocket/              # WebSocket layer
+        ├── event.go            # Event envelope + payload types
+        ├── broadcaster.go      # интерфейс Broadcaster
+        ├── hub.go              # in-memory Hub + клиенты
+        ├── client.go           # read/write pumps, heartbeat, backpressure
+        ├── handler.go          # HTTP upgrade → WebSocket
+        ├── local_broadcaster.go # in-memory реализация Broadcaster
+        └── redis_broadcaster.go # Redis Pub/Sub + presence реализация
 ```
 
 ---
@@ -276,8 +417,13 @@ docker compose logs app dialog_svc | grep trace-42
 | Требование | Реализация |
 |---|---|
 | Подсистема диалогов вынесена в отдельный сервис | Этот репозиторий — самостоятельный Go-сервис, образ публикуется отдельно |
-| Описан протокол взаимодействия | REST/HTTP+JSON, заголовки `X-User-ID`, `X-Request-ID` — см. разделы выше |
+| Описан протокол взаимодействия | REST/HTTP+JSON + WebSocket, заголовки `X-User-ID`, `X-Request-ID` — см. разделы выше |
 | Поддержка старых клиентов | Реализована на стороне монолита: legacy-роуты `/v1/dialog/...` принимаются монолитом и проксируются сюда |
 | Новые клиенты ходят через новый API | `/v2/dialog/...` идёт через Traefik напрямую в этот сервис, JWT валидируется через ForwardAuth в монолите |
+| WebSocket для live-сообщений | `GET /ws` с envelope-протоколом; доставка через in-memory Hub или Redis Pub/Sub |
+| Горизонтальное масштабирование WebSocket | Redis Pub/Sub + presence: каждая реплика подписана на свой канал `ws:instance:{id}` |
+| Отказоустойчивость | Redis — только live-слой; сообщения хранятся в Postgres/Citus, при reconnect забираются через `/list` |
+| Backpressure | Bounded send-канал клиента (256 сообщений); Hub inbound channel (1024) |
+| Метрики | Prometheus: WS connections, WS messages, Redis pub/sub, message delivery latency |
 | Сквозное логирование | `X-Request-ID` логируется на входе каждого хендлера, формат JSON через `log/slog` |
-| Готовый к запуску артефакт | Multi-arch Docker-образ `mblkuta/dialog-svc:0.2.1` + локальный `docker-compose.yml` |
+| Готовый к запуску артефакт | Multi-arch Docker-образ + локальный `docker-compose.yml` с двумя репликами |

@@ -14,6 +14,15 @@ type Config struct {
 	CitusDB       string
 	CitusUser     string
 	CitusPassword string
+
+	// Redis — используется для Pub/Sub между репликами и presence.
+	// Если RedisAddr пустой, сервис работает в локальном (single-instance) режиме.
+	RedisAddr     string
+	RedisPassword string
+
+	// InstanceID — идентификатор реплики для Redis Pub/Sub.
+	// Если не задан, генерируется UUID при старте.
+	InstanceID string
 }
 
 func Load() Config {
@@ -24,6 +33,9 @@ func Load() Config {
 		CitusDB:       getEnv("CITUS_DB", "social_dialogs"),
 		CitusUser:     getEnv("CITUS_USER", "citus_user"),
 		CitusPassword: getEnv("CITUS_PASSWORD", "citus_pass"),
+		RedisAddr:     getEnv("REDIS_ADDR", ""),
+		RedisPassword: getEnv("REDIS_PASSWORD", ""),
+		InstanceID:    getEnv("INSTANCE_ID", ""),
 	}
 
 	return cfg

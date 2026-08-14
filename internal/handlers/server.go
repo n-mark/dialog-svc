@@ -8,11 +8,15 @@ import (
 
 type Server struct {
 	dialogHandler  *DialogHandler
+	wsHandler      http.Handler
+	metricsHandler http.Handler
 }
 
-func NewServer(dialogService DialogService) *Server {
+func NewServer(dialogService DialogService, wsHandler http.Handler) *Server {
 	return &Server{
 		dialogHandler:  NewDialogHandler(dialogService),
+		wsHandler:      wsHandler,
+		metricsHandler: metrics.Handler(),
 	}
 }
 
@@ -23,6 +27,12 @@ func (s *Server) Router() http.Handler {
 	// POST /dialog/{user_id}/send
 	// GET  /dialog/{user_id}/list
 	mux.Handle("/dialog/", s.dialogHandler)
+
+	// WebSocket endpoint — live delivery of incoming messages.
+	mux.Handle("/ws", s.wsHandler)
+
+	// Prometheus metrics endpoint.
+	mux.Handle("/metrics", s.metricsHandler)
 
 	return metrics.Middleware(mux)
 }
