@@ -4,13 +4,13 @@
 Запускает WebSocket-клиента на BASE_URL_2, отправляет сообщение через REST
 на HTTP_URL_1 и проверяет, что получил событие message.new.
 
-Требования: Python 3.8+, websocket-client, requests, uuid.
+Требования: Python 3.8+, websocket-client, requests.
 """
 import json
 import os
+import random
 import sys
 import time
-import uuid
 from threading import Thread
 
 import requests
@@ -22,8 +22,8 @@ HTTP_URL_1 = os.getenv("HTTP_URL_1", "http://localhost:8080")
 
 
 def main() -> int:
-    sender_id = str(uuid.uuid4())
-    receiver_id = str(uuid.uuid4())
+    sender_id = random.randint(1, 1_000_000_000_000)
+    receiver_id = random.randint(1, 1_000_000_000_000)
     print(f"sender={sender_id} receiver={receiver_id}")
 
     received = []
@@ -51,7 +51,7 @@ def main() -> int:
         f"{HTTP_URL_1}/dialog/{receiver_id}/send",
         headers={
             "Content-Type": "application/json",
-            "X-User-ID": sender_id,
+            "X-User-ID": str(sender_id),
             "X-Request-ID": "ws-test-1",
         },
         json={"text": "hello from websocket test"},

@@ -16,12 +16,14 @@
     - [`GET /ws`](#get-ws)
     - [`POST /dialog/{user_id}/send`](#post-dialoguser_idsend)
     - [`GET /dialog/{user_id}/list`](#get-dialoguser_idlist)
+    - [`GET /conversations`](#get-conversations)
     - [Коды ошибок](#коды-ошибок)
   - [WebSocket: архитектура и масштабирование](#websocket-архитектура-и-масштабирование)
     - [Принципы](#принципы)
     - [Локальный режим](#локальный-режим)
   - [Контракт с вышестоящим шлюзом (заголовки)](#контракт-с-вышестоящим-шлюзом-заголовки)
   - [Архитектура и работа с Citus](#архитектура-и-работа-с-citus)
+    - [Индекс диалогов (`conversations`)](#индекс-диалогов-conversations)
   - [Конфигурация](#конфигурация)
   - [Запуск локально](#запуск-локально)
   - [Docker-образ (multi-arch)](#docker-образ-multi-arch)
@@ -50,8 +52,8 @@
   "payload": {
     "message": {
       "id": "...",
-      "from_user_id": "...",
-      "to_user_id": "...",
+      "from_user_id": 7,
+      "to_user_id": 42,
       "text": "Привет!",
       "created_at": "2025-06-21T08:30:00Z"
     }
@@ -75,10 +77,10 @@
 
 Request:
 ```http
-POST /dialog/b5b1a2e4-.../send
+POST /dialog/42/send
 Content-Type: application/json
-X-User-ID: 6a1c…           # отправитель (проставляется шлюзом/монолитом)
-X-Request-ID: trace-42     # сквозной идентификатор запроса
+X-User-ID: 7                # отправитель (проставляется шлюзом/монолитом)
+X-Request-ID: trace-42      # сквозной идентификатор запроса
 
 { "text": "Привет!" }
 ```
@@ -87,8 +89,8 @@ Response `201 Created`:
 ```json
 {
   "id": "…",
-  "from_user_id": "6a1c…",
-  "to_user_id":   "b5b1…",
+  "from_user_id": 7,
+  "to_user_id":   42,
   "text": "Привет!",
   "created_at": "2025-06-21T08:30:00Z"
 }
@@ -100,8 +102,8 @@ Response `201 Created`:
 
 Request:
 ```http
-GET /dialog/b5b1a2e4-.../list
-X-User-ID: 6a1c…
+GET /dialog/42/list
+X-User-ID: 7
 X-Request-ID: trace-42
 ```
 
@@ -110,8 +112,8 @@ Response `200 OK`:
 [
   {
     "id": "…",
-    "from_user_id": "6a1c…",
-    "to_user_id":   "b5b1…",
+    "from_user_id": 7,
+    "to_user_id":   42,
     "text": "Привет!",
     "created_at": "2025-06-21T08:30:00Z"
   }
@@ -119,6 +121,31 @@ Response `200 OK`:
 ```
 
 Если переписки нет — возвращается пустой массив `[]`, **не `null`**.
+
+### `GET /conversations`
+
+Получить список всех диалогов текущего пользователя с последним сообщением в каждом. Диалоги отсортированы от новых к старым.
+
+Request:
+```http
+GET /conversations
+X-User-ID: 7
+X-Request-ID: trace-42
+```
+
+Response `200 OK`:
+```json
+[
+  {
+    "peer_id": 42,
+    "last_message_text": "Привет!",
+    "last_message_from": 7,
+    "last_message_at": "2025-06-21T08:30:00Z"
+  }
+]
+```
+
+Если диалогов нет — возвращается пустой массив `[]`, **не `null`**.
 
 ### Коды ошибок
 
@@ -192,7 +219,7 @@ Response `200 OK`:
 
 | Заголовок | Обязательность | Назначение |
 |---|---|---|
-| `X-User-ID` | **обязателен** | UUID аутентифицированного пользователя. Без него — `401`. Поддерживается также `X-User-Id` (camel-case вариант) |
+| `X-User-ID` | **обязателен** | Идентификатор аутентифицированного пользователя (int64). Без него — `401`. Поддерживается также `X-User-Id` (camel-case вариант) |
 | `X-Request-ID` | желателен | Сквозной идентификатор запроса. Логируется в каждом запросе |
 | `Content-Type: application/json` | для `POST /send` | — |
 
@@ -219,10 +246,19 @@ Response `200 OK`:
             (шарды)      (шарды)      (шарды)
 ```
 
-- Таблица `messages` распределена по столбцу `conversation_id` (текст вида `uuidA:uuidB`, где `uuidA < uuidB`). Шард-ключ выбран **парой собеседников**, а не одним пользователем, — иначе «знаменитость» с миллионом сообщений уехала бы целиком на один шард («hot shard»). С парным ключом сообщения такого пользователя расходятся по всем шардам — по одному на каждого собеседника.
-- Канонизация (всегда меньший UUID первым) гарантирует, что `Alice→Bob` и `Bob→Alice` попадают в один и тот же шард и тривиально читаются одним запросом.
+- Таблица `messages` распределена по столбцу `conversation_id` (текст вида `idA:idB`, где `idA < idB`). Шард-ключ выбран **парой собеседников**, а не одним пользователем, — иначе «знаменитость» с миллионом сообщений уехала бы целиком на один шард («hot shard»). С парным ключом сообщения такого пользователя расходятся по всем шардам — по одному на каждого собеседника.
+- Канонизация (всегда меньший идентификатор первым) гарантирует, что `Alice→Bob` и `Bob→Alice` попадают в один и тот же шард и тривиально читаются одним запросом.
 - `SELECT … WHERE conversation_id = $1` уходит **в единственный шард** (single-shard query), без fan-out.
 - Первичный ключ — `(conversation_id, id)`, потому что Citus требует, чтобы шард-колонка входила в PK.
+
+### Индекс диалогов (`conversations`)
+
+Для запроса «все мои диалоги» добавлена отдельная таблица-индекс `conversations`, шардированная по `owner_id` (владельцу списка). Это позволяет выполнять `GET /conversations` одним single-shard запросом вместо scatter-gather по всем шардам `messages`.
+
+Ключевые моменты:
+- **Fan-out on write:** при каждом отправленном сообщении обновляются **две строки** — одна для отправителя (`owner_id = from`, `peer_id = to`), другая для получателя (`owner_id = to`, `peer_id = from`). Запись дороже, чтение — мгновенное.
+- **Best-effort:** обновление индекса происходит после сохранения сообщения. Если upsert упадёт, сообщение всё равно останется в `messages`, а ошибка будет залогирована.
+- Первичный ключ — `(owner_id, peer_id)`, шард-колонка `owner_id` входит в PK, как требует Citus.
 
 Схема (`db/init/init.sql`):
 
@@ -230,16 +266,34 @@ Response `200 OK`:
 CREATE TABLE IF NOT EXISTS messages (
     id              uuid        NOT NULL DEFAULT gen_random_uuid(),
     conversation_id text        NOT NULL,   -- shard key
-    from_user_id    uuid        NOT NULL,
-    to_user_id      uuid        NOT NULL,
+    from_user_id    bigint      NOT NULL,
+    to_user_id      bigint      NOT NULL,
     text            text        NOT NULL,
     created_at      timestamptz NOT NULL DEFAULT now(),
 
     PRIMARY KEY (conversation_id, id)
 );
+
+CREATE TABLE IF NOT EXISTS conversations (
+    owner_id          bigint      NOT NULL,   -- shard key
+    peer_id           bigint      NOT NULL,
+    conversation_id   text        NOT NULL,
+    last_message_id   uuid,
+    last_message_text text,
+    last_message_from bigint,
+    last_message_at   timestamptz,
+    updated_at        timestamptz NOT NULL DEFAULT now(),
+
+    PRIMARY KEY (owner_id, peer_id)
+);
 ```
 
-Регистрация workers и команда `create_distributed_table('messages', 'conversation_id', shard_count => 32)` выполняются на стороне Citus-кластера (в `docker-compose.yml` монолита это делает однократный джоб `citus-setup`).
+Регистрация workers и команды `create_distributed_table` выполняются на стороне Citus-кластера (в `docker-compose.yml` монолита это делает однократный джоб `citus-setup`):
+
+```sql
+SELECT create_distributed_table('messages', 'conversation_id', shard_count => 32);
+SELECT create_distributed_table('conversations', 'owner_id', shard_count => 32);
+```
 
 ---
 
@@ -276,14 +330,19 @@ docker compose up -d --build
 
 ```bash
 # REST: отправить сообщение
-curl -s -X POST http://localhost:8080/dialog/$(uuidgen)/send \
+curl -s -X POST http://localhost:8080/dialog/42/send \
   -H 'Content-Type: application/json' \
-  -H "X-User-ID: $(uuidgen)" \
+  -H "X-User-ID: 7" \
   -H 'X-Request-ID: local-test-1' \
   -d '{"text":"hello"}'
 
+# REST: список диалогов текущего пользователя
+curl -s -X GET http://localhost:8080/conversations \
+  -H "X-User-ID: 7" \
+  -H 'X-Request-ID: local-test-2'
+
 # WebSocket: подключиться как получатель (требуется websocat)
-websocat ws://localhost:8081/ws -H "X-User-ID: $(uuidgen)"
+websocat ws://localhost:8081/ws -H "X-User-ID: 42"
 ```
 
 Интеграционный тест cross-instance доставки:

@@ -46,15 +46,15 @@ type MessageAckPayload struct {
 // TypingPayload — payload для EventTyping.
 type TypingPayload struct {
 	DialogID uuid.UUID `json:"dialog_id"`
-	UserID   uuid.UUID `json:"user_id"`
+	UserID   int64     `json:"user_id"`
 	Typing   bool      `json:"typing"`
 }
 
 // PresencePayload — payload для EventPresence.
 type PresencePayload struct {
-	UserID   uuid.UUID `json:"user_id"`
-	Status   string    `json:"status"` // "online" | "offline"
-	Instance string    `json:"instance,omitempty"`
+	UserID   int64  `json:"user_id"`
+	Status   string `json:"status"` // "online" | "offline"
+	Instance string `json:"instance,omitempty"`
 }
 
 // ErrorPayload — payload для EventError.

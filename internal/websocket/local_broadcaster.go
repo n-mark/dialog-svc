@@ -1,7 +1,5 @@
 package websocket
 
-import "github.com/google/uuid"
-
 // LocalBroadcaster — in-memory реализация Broadcaster.
 // Используется, когда сервис работает в одном инстансе или Redis недоступен.
 // Все события доставляются только локальным клиентам текущего Hub.
@@ -15,7 +13,7 @@ func NewLocalBroadcaster(hub *Hub) *LocalBroadcaster {
 }
 
 // Push отправляет событие локальным соединениям пользователя.
-func (b *LocalBroadcaster) Push(userID uuid.UUID, event Event) error {
+func (b *LocalBroadcaster) Push(userID int64, event Event) error {
 	return b.hub.Push(userID, event)
 }
 

@@ -28,6 +28,10 @@ func (s *Server) Router() http.Handler {
 	// GET  /dialog/{user_id}/list
 	mux.Handle("/dialog/", s.dialogHandler)
 
+	// Conversation list — single-shard index by owner_id.
+	// GET /conversations
+	mux.Handle("/conversations", s.dialogHandler)
+
 	// WebSocket endpoint — live delivery of incoming messages.
 	mux.Handle("/ws", s.wsHandler)
 

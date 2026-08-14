@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"example.com/highload/dialog-svc/internal/metrics"
-	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -26,9 +25,9 @@ const (
 
 // redisEvent — событие, передаваемое через Redis Pub/Sub между репликами.
 type redisEvent struct {
-	TargetUserID uuid.UUID `json:"target_user_id"`
-	Event        Event     `json:"event"`
-	FromInstance string    `json:"from_instance"`
+	TargetUserID int64  `json:"target_user_id"`
+	Event        Event  `json:"event"`
+	FromInstance string `json:"from_instance"`
 	SentAt       time.Time `json:"sent_at"`
 }
 
@@ -79,7 +78,7 @@ func (b *RedisBroadcaster) Close() error {
 }
 
 // Push отправляет событие пользователю через локальный Hub или Redis Pub/Sub.
-func (b *RedisBroadcaster) Push(userID uuid.UUID, event Event) error {
+func (b *RedisBroadcaster) Push(userID int64, event Event) error {
 	// Сначала пробуем локальную доставку — самый быстрый путь.
 	if b.hub.hasConnections(userID) {
 		return b.hub.Push(userID, event)
@@ -134,12 +133,12 @@ func (b *RedisBroadcaster) Broadcast(event Event) error {
 }
 
 // RegisterPresence записывает в Redis, что пользователь online на этой реплике.
-func (b *RedisBroadcaster) RegisterPresence(userID uuid.UUID) error {
+func (b *RedisBroadcaster) RegisterPresence(userID int64) error {
 	return b.client.Set(b.ctx, presenceKey(userID), b.instanceID, presenceTTL).Err()
 }
 
 // UnregisterPresence удаляет запись presence.
-func (b *RedisBroadcaster) UnregisterPresence(userID uuid.UUID) error {
+func (b *RedisBroadcaster) UnregisterPresence(userID int64) error {
 	// Удаляем только если запись принадлежит текущей реплике,
 	// чтобы не сбить presence при reconnect на другой инстанс.
 	script := `
@@ -207,7 +206,7 @@ func (b *RedisBroadcaster) presenceHeartbeat() {
 
 func (b *RedisBroadcaster) renewPresence() {
 	b.hub.mu.RLock()
-	userIDs := make([]uuid.UUID, 0, len(b.hub.clients))
+	userIDs := make([]int64, 0, len(b.hub.clients))
 	for uid := range b.hub.clients {
 		userIDs = append(userIDs, uid)
 	}
@@ -229,8 +228,8 @@ func (b *RedisBroadcaster) renewPresence() {
 	}
 }
 
-func presenceKey(userID uuid.UUID) string {
-	return fmt.Sprintf("%s:%s", presenceKeyPrefix, userID.String())
+func presenceKey(userID int64) string {
+	return fmt.Sprintf("%s:%d", presenceKeyPrefix, userID)
 }
 
 func instanceChannel(instanceID string) string {

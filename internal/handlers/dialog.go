@@ -5,19 +5,20 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"example.com/highload/dialog-svc/internal/models"
-	"github.com/google/uuid"
 )
 
 // DialogService is the interface the handler depends on.
 type DialogService interface {
-	Send(ctx context.Context, fromUserID, toUserID uuid.UUID, dto models.SendMessageDTO) (models.GetMessageDTO, error)
-	List(ctx context.Context, userA, userB uuid.UUID) ([]models.GetMessageDTO, error)
+	Send(ctx context.Context, fromUserID, toUserID int64, dto models.SendMessageDTO) (models.GetMessageDTO, error)
+	List(ctx context.Context, userA, userB int64) ([]models.GetMessageDTO, error)
+	ListConversations(ctx context.Context, ownerID int64) ([]models.ConversationDTO, error)
 }
 
-// DialogHandler handles /dialog/{user_id}/send and /dialog/{user_id}/list.
+// DialogHandler handles /dialog/{user_id}/send, /dialog/{user_id}/list and /conversations.
 type DialogHandler struct {
 	service DialogService
 }
@@ -26,12 +27,23 @@ func NewDialogHandler(service DialogService) *DialogHandler {
 	return &DialogHandler{service: service}
 }
 
-// ServeHTTP dispatches to Send or List based on the URL suffix.
+// ServeHTTP dispatches to Send, List or ListConversations based on the path.
 // Routes registered in server.go:
 //
 //	POST /dialog/{user_id}/send
 //	GET  /dialog/{user_id}/list
+//	GET  /conversations
 func (h *DialogHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// Dedicated route for the conversation list (single-shard index).
+	if r.URL.Path == "/conversations" {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		h.listConversations(w, r)
+		return
+	}
+
 	// Extract the target user_id and action from the path.
 	// Path format: /dialog/<user_id>/<action>
 	path := strings.TrimPrefix(r.URL.Path, "/dialog/")
@@ -44,7 +56,7 @@ func (h *DialogHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	targetUserIDStr := parts[0]
 	action := parts[1]
 
-	targetUserID, err := uuid.Parse(targetUserIDStr)
+	targetUserID, err := strconv.ParseInt(targetUserIDStr, 10, 64)
 	if err != nil {
 		http.Error(w, "invalid user_id in path", http.StatusBadRequest)
 		return
@@ -69,7 +81,7 @@ func (h *DialogHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // send handles POST /dialog/{user_id}/send
-func (h *DialogHandler) send(w http.ResponseWriter, r *http.Request, toUserID uuid.UUID) {
+func (h *DialogHandler) send(w http.ResponseWriter, r *http.Request, toUserID int64) {
 	requestId := r.Header.Get("X-Request-ID")
 	slog.Info("SEND MESSAGE ENDPOINT INVOKED", "REQUEST-ID", requestId)
 	senderStr, ok := ownerIDFromRequest(r)
@@ -77,7 +89,7 @@ func (h *DialogHandler) send(w http.ResponseWriter, r *http.Request, toUserID uu
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	fromUserID, err := uuid.Parse(senderStr)
+	fromUserID, err := strconv.ParseInt(senderStr, 10, 64)
 	if err != nil {
 		http.Error(w, "invalid authenticated user id", http.StatusUnauthorized)
 		return
@@ -99,7 +111,7 @@ func (h *DialogHandler) send(w http.ResponseWriter, r *http.Request, toUserID uu
 }
 
 // list handles GET /dialog/{user_id}/list
-func (h *DialogHandler) list(w http.ResponseWriter, r *http.Request, otherUserID uuid.UUID) {
+func (h *DialogHandler) list(w http.ResponseWriter, r *http.Request, otherUserID int64) {
 	requestId := r.Header.Get("X-Request-ID")
 	slog.Info("MESSAGELIST ENDPOINT INVOKED", "REQUEST-ID", requestId)
 	requesterStr, ok := ownerIDFromRequest(r)
@@ -107,7 +119,7 @@ func (h *DialogHandler) list(w http.ResponseWriter, r *http.Request, otherUserID
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	requesterID, err := uuid.Parse(requesterStr)
+	requesterID, err := strconv.ParseInt(requesterStr, 10, 64)
 	if err != nil {
 		http.Error(w, "invalid authenticated user id", http.StatusUnauthorized)
 		return
@@ -120,6 +132,30 @@ func (h *DialogHandler) list(w http.ResponseWriter, r *http.Request, otherUserID
 	}
 
 	writeJSON(w, http.StatusOK, msgs)
+}
+
+// listConversations handles GET /conversations
+func (h *DialogHandler) listConversations(w http.ResponseWriter, r *http.Request) {
+	requestId := r.Header.Get("X-Request-ID")
+	slog.Info("CONVERSATION LIST ENDPOINT INVOKED", "REQUEST-ID", requestId)
+	requesterStr, ok := ownerIDFromRequest(r)
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	requesterID, err := strconv.ParseInt(requesterStr, 10, 64)
+	if err != nil {
+		http.Error(w, "invalid authenticated user id", http.StatusUnauthorized)
+		return
+	}
+
+	convs, err := h.service.ListConversations(r.Context(), requesterID)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, convs)
 }
 
 func ownerIDFromRequest(r *http.Request) (string, bool) {

@@ -5,7 +5,6 @@ import (
 	"sync"
 
 	"example.com/highload/dialog-svc/internal/metrics"
-	"github.com/google/uuid"
 )
 
 // Hub хранит активные WebSocket-соединения, сгруппированные по userID.
@@ -13,7 +12,7 @@ import (
 // (телефон, ноутбук, браузер).
 type Hub struct {
 	mu      sync.RWMutex
-	clients map[uuid.UUID]map[*Client]struct{}
+	clients map[int64]map[*Client]struct{}
 
 	// register/unregister — каналы для безопасного изменения состояния
 	// из goroutine клиентов.
@@ -29,14 +28,14 @@ type Hub struct {
 }
 
 type inboundEvent struct {
-	userID uuid.UUID
+	userID int64
 	event  Event
 }
 
 // NewHub создаёт новый Hub.
 func NewHub() *Hub {
 	return &Hub{
-		clients:    make(map[uuid.UUID]map[*Client]struct{}),
+		clients:    make(map[int64]map[*Client]struct{}),
 		register:   make(chan *Client),
 		unregister: make(chan *Client),
 		inbound:    make(chan inboundEvent, 1024),
@@ -77,7 +76,7 @@ func (h *Hub) Unregister(c *Client) {
 }
 
 // Push отправляет событие всем соединениям пользователя на текущей реплике.
-func (h *Hub) Push(userID uuid.UUID, event Event) error {
+func (h *Hub) Push(userID int64, event Event) error {
 	select {
 	case h.inbound <- inboundEvent{userID: userID, event: event}:
 		return nil
@@ -142,7 +141,7 @@ func (h *Hub) remove(c *Client) {
 	)
 }
 
-func (h *Hub) deliver(userID uuid.UUID, event Event) {
+func (h *Hub) deliver(userID int64, event Event) {
 	h.mu.RLock()
 	clients := h.clients[userID]
 	h.mu.RUnlock()
@@ -160,7 +159,7 @@ func (h *Hub) deliver(userID uuid.UUID, event Event) {
 
 // hasConnections возвращает true, если у пользователя есть активные
 // соединения на текущей реплике.
-func (h *Hub) hasConnections(userID uuid.UUID) bool {
+func (h *Hub) hasConnections(userID int64) bool {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	clients, ok := h.clients[userID]

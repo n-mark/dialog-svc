@@ -3,15 +3,14 @@ package websocket
 import (
 	"log/slog"
 	"net/http"
-
-	"github.com/google/uuid"
+	"strconv"
 )
 
 // PresenceRegistrar позволяет Handler-у регистрировать/дерегистрировать
 // presence пользователя в Redis (или другом хранилище).
 type PresenceRegistrar interface {
-	RegisterPresence(userID uuid.UUID) error
-	UnregisterPresence(userID uuid.UUID) error
+	RegisterPresence(userID int64) error
+	UnregisterPresence(userID int64) error
 }
 
 // Handler обрабатывает HTTP-апгрейд в WebSocket.
@@ -44,7 +43,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	userID, err := uuid.Parse(userIDStr)
+	userID, err := strconv.ParseInt(userIDStr, 10, 64)
 	if err != nil {
 		http.Error(w, "invalid authenticated user id", http.StatusUnauthorized)
 		return

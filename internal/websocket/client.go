@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"example.com/highload/dialog-svc/internal/metrics"
-	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 )
 
@@ -40,14 +39,14 @@ var upgrader = websocket.Upgrader{
 // Client представляет одно WebSocket-соединение аутентифицированного пользователя.
 type Client struct {
 	hub               *Hub
-	userID            uuid.UUID
+	userID            int64
 	conn              *websocket.Conn
 	send              chan Event
 	presenceRegistrar PresenceRegistrar
 }
 
 // NewClient создаёт клиента. Не запускает goroutine — это делает Handler.
-func NewClient(hub *Hub, userID uuid.UUID, conn *websocket.Conn) *Client {
+func NewClient(hub *Hub, userID int64, conn *websocket.Conn) *Client {
 	return &Client{
 		hub:    hub,
 		userID: userID,
