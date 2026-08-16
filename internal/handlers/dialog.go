@@ -30,12 +30,12 @@ func NewDialogHandler(service DialogService) *DialogHandler {
 // ServeHTTP dispatches to Send, List or ListConversations based on the path.
 // Routes registered in server.go:
 //
-//	POST /dialog/{user_id}/send
-//	GET  /dialog/{user_id}/list
-//	GET  /conversations
+//	POST /api/v1/dialog/{user_id}/send
+//	GET  /api/v1/dialog/{user_id}/list
+//	GET  /api/v1/conversations
 func (h *DialogHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Dedicated route for the conversation list (single-shard index).
-	if r.URL.Path == "/conversations" {
+	if r.URL.Path == "/api/v1/conversations" {
 		if r.Method != http.MethodGet {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
@@ -45,8 +45,8 @@ func (h *DialogHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Extract the target user_id and action from the path.
-	// Path format: /dialog/<user_id>/<action>
-	path := strings.TrimPrefix(r.URL.Path, "/dialog/")
+	// Path format: /api/v1/dialog/<user_id>/<action>
+	path := strings.TrimPrefix(r.URL.Path, "/api/v1/dialog/")
 	parts := strings.SplitN(path, "/", 2)
 	if len(parts) != 2 {
 		http.Error(w, "invalid path", http.StatusNotFound)

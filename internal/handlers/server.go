@@ -23,17 +23,18 @@ func NewServer(dialogService DialogService, wsHandler http.Handler) *Server {
 func (s *Server) Router() http.Handler {
 	mux := http.NewServeMux()
 
+	// Public API (versioned)
 	// Dialog routes — sharded via Citus
-	// POST /dialog/{user_id}/send
-	// GET  /dialog/{user_id}/list
-	mux.Handle("/dialog/", s.dialogHandler)
+	// POST /api/v1/dialog/{user_id}/send
+	// GET  /api/v1/dialog/{user_id}/list
+	mux.Handle("/api/v1/dialog/", s.dialogHandler)
 
 	// Conversation list — single-shard index by owner_id.
-	// GET /conversations
-	mux.Handle("/conversations", s.dialogHandler)
+	// GET /api/v1/conversations
+	mux.Handle("/api/v1/conversations", s.dialogHandler)
 
 	// WebSocket endpoint — live delivery of incoming messages.
-	mux.Handle("/ws", s.wsHandler)
+	mux.Handle("/api/v1/ws", s.wsHandler)
 
 	// Prometheus metrics endpoint.
 	mux.Handle("/metrics", s.metricsHandler)
