@@ -23,6 +23,12 @@ func NewServer(dialogService DialogService, wsHandler http.Handler) *Server {
 func (s *Server) Router() http.Handler {
 	mux := http.NewServeMux()
 
+	// Health endpoint for Docker healthcheck.
+	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{"status":"ok"}`))
+	})
+
 	// Public API (versioned)
 	// Dialog routes — sharded via Citus
 	// POST /api/v1/dialog/{user_id}/send
